@@ -13,7 +13,10 @@
 # limitations under the License.
 
 from ast import literal_eval
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 import keyword
+from multiprocessing import cpu_count
 import os
 import pathlib
 import sys
@@ -53,7 +56,15 @@ SPECIAL_NESTED_BASIC_TYPES = {
 }
 
 
-def generate_py(generator_arguments_file, typesupport_impls):
+def _parse_elements_from_idl(idl_tuple: str):
+    idl_parts = idl_tuple.rsplit(':', 1)
+    assert len(idl_parts) == 2
+    locator = IdlLocator(*idl_parts)
+    idl_file = parse_idl_file(locator)
+    return idl_file.content.elements
+
+
+def generate_py(generator_arguments_file, typesupport_impls, jobs=None):
     mapping = {
         '_idl.py.em': '_%s.py',
         '_idl_support.c.em': '_%s_s.c',
@@ -66,7 +77,10 @@ def generate_py(generator_arguments_file, typesupport_impls):
     # expand init modules for each directory
     modules = {}
     idl_content = IdlContent()
-    for idl_tuple in args.get('idl_tuples', []):
+    idl_tuples = list(args.get('idl_tuples', []))
+    parse_inputs = []
+
+    for idl_tuple in idl_tuples:
         idl_parts = idl_tuple.rsplit(':', 1)
         assert len(idl_parts) == 2
 
@@ -74,14 +88,40 @@ def generate_py(generator_arguments_file, typesupport_impls):
         idl_stems = modules.setdefault(str(idl_rel_path.parent), set())
         idl_stems.add(idl_rel_path.stem)
 
-        locator = IdlLocator(*idl_parts)
-        idl_file = parse_idl_file(locator)
-        idl_content.elements += idl_file.content.elements
+        parse_inputs.append(idl_tuple)
+
+    def _parse_all_with_executor(executor_cls, max_workers):
+        elements = []
+        with executor_cls(max_workers=max_workers) as executor:
+            parsed_elements = executor.map(
+                _parse_elements_from_idl, parse_inputs, chunksize=1)
+            for result in parsed_elements:
+                elements.extend(result)
+        return elements
+
+    if jobs is None or jobs <= 0:
+        jobs = min(cpu_count(), max(1, len(idl_tuples)))
+
+    if parse_inputs and jobs > 1:
+        try:
+            idl_content.elements += _parse_all_with_executor(
+                ProcessPoolExecutor, jobs)
+        except Exception as e:
+            print(
+                '[rosidl_generator_py] ProcessPoolExecutor failed '
+                f'({type(e).__name__}: {e}). '
+                'Falling back to ThreadPoolExecutor.',
+                file=sys.stderr)
+            idl_content.elements += _parse_all_with_executor(
+                ThreadPoolExecutor, jobs)
+    else:
+        for idl_tuple in parse_inputs:
+            idl_content.elements += _parse_elements_from_idl(idl_tuple)
 
     # NOTE(sam): remove when a language specific name mangling is implemented
 
     def print_warning_if_reserved_keyword(member_name, interface_type, interface_name):
-        if (keyword.iskeyword(member.name)):
+        if (keyword.iskeyword(member_name)):
             print(
                 "Member name '{}' in the {} '{}' is a "
                 'reserved keyword in Python and is not supported '
