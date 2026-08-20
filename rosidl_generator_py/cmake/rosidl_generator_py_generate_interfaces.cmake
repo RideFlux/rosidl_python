@@ -183,7 +183,7 @@ target_include_directories(${_target_name_lib}
   ${PythonExtra_INCLUDE_DIRS}
 )
 
-if(ROSIDL_ENABLE_PCH AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.16")
+if(ROSIDL_ENABLE_PCH AND COMMAND target_precompile_headers)
   target_precompile_headers(${_target_name_lib} PRIVATE
     # _idl_pkg_typesupport_entry_point.c.em
     <Python.h>
